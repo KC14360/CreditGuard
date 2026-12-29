@@ -4,11 +4,13 @@ Independent ML-powered transaction risk intelligence proof of concept (8-day POC
 
 CreditGuard is **not** an official product of Beast Insights, has no affiliation with or access to Beast systems or data, and does **not** process, approve, decline, or block real payments. All outputs are human-review investigation recommendations.
 
-## Current Status (Day 1 Complete)
+## Current Status (Day 2 Complete)
 
-Day 1 establishes the repository foundation, project rules, dependency trim, ULB dataset loader/validator/chronological splitter, FastAPI backend skeleton with health endpoint, React + TypeScript + Vite frontend skeleton, and initial unit tests.
+Day 1 established the repository foundation, project rules, dependency trim, ULB dataset loader/validator/chronological splitter, FastAPI backend skeleton with health endpoint, React + TypeScript + Vite frontend skeleton, and initial unit tests.
 
-**No fraud model has been trained yet.** Model training begins in Day 2 after dataset validation against `data/raw/creditcard.csv`.
+Day 2 completes dataset ingestion, strict schema/data-quality validation, exploratory data analysis (`scripts/run_day2_eda.py`), and verified chronological 70/15/15 splitting against the local public ULB dataset (`data/raw/creditcard.csv`, `284,807` rows, `492` fraud records, `0.1727%` prevalence). See [`docs/data_dictionary.md`](docs/data_dictionary.md), [`docs/data_quality_report.md`](docs/data_quality_report.md), [`docs/dataset_manifest.md`](docs/dataset_manifest.md), and [`docs/handoffs/day-2-report.md`](docs/handoffs/day-2-report.md).
+
+**No fraud model has been trained yet.** Agreed schedule ([`docs/06_8_day_poc_plan.md`](docs/06_8_day_poc_plan.md)): Day 2 dataset validation & EDA (done) → Day 3 Logistic Regression & Random Forest → Day 4 Isolation Forest & combined risk engine → Day 5 FastAPI & SQLite → Day 6 Frontend integration → Day 7 QA & security → Day 8 Release & demo.
 
 ## Prerequisites
 
@@ -105,5 +107,5 @@ npm --prefix frontend run build
 2. Never interpret anonymized ULB PCA columns (`V1`–`V28`) as merchant, customer, location, or device attributes.
 3. Anomaly scores (Isolation Forest) are **not** fraud probabilities; composite scores are **triage indices**, not probabilities.
 4. Keep `Class` strictly as ground-truth evaluation metadata—never as a model input.
-5. **SQLite demo DB seeding policy (Day 3):** Seed **only** the untouched chronological **test split** (~42,721 rows on the full 284,807-row ULB dataset). Never insert train or validation rows into the demo database or tune thresholds/weights on the test split.
+5. **SQLite demo DB seeding policy (Day 5 — FastAPI and SQLite):** Seed **only** the untouched chronological **test split** (`42,721` rows on the verified `284,807`-row ULB dataset under Alt A strict timestamp separation). Never insert train or validation rows into the demo database or tune thresholds/weights on the test split.
 6. Never commit datasets (`*.csv`), databases (`*.db`, `*.sqlite*`), model binaries (`*.joblib`, `*.pkl`), secrets (`.env`), or generated reports.

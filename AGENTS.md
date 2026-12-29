@@ -19,9 +19,11 @@ CreditGuard is an independent ML-powered transaction risk intelligence POC (8-da
 ## ML & Evaluation Discipline
 
 - Expected local ULB dataset path: `data/raw/creditcard.csv` (see `DATA_NOTICE.md` and `docs/dataset_manifest.md`).
-- **Time-aware chronological split:** Sort by `Time` before splitting (70% train / 15% val / 15% test).
+- **Time-aware chronological split (Alt A adopted):** Sort stably by `Time` before splitting (70% train / 15% val / 15% test) and group tied boundary timestamps into the earlier partition to enforce strict separation (`max(train.Time) < min(validation.Time)` and `max(validation.Time) < min(test.Time)`). Verified local ULB counts: `199,364` train / `42,722` validation / `42,721` test.
 - **Zero leakage:** Fit scalers, imputers, and `IsolationForest` on train only. Tune thresholds/weights on validation only. Never tune on the test split.
-- **SQLite demo database rule:** Seed **only** the untouched chronological **test split** (~42,721 rows on the full 284,807-row ULB dataset). Never insert train or validation rows into the demo investigation DB. Keep `Class` strictly as ground-truth evaluation metadata—never as a model input.
+- **Approved duplicate benchmark strategy:** Primary model trains on the original training split with duplicates retained; secondary comparison trains on a deduplicated training-only copy (never using `Class` to choose which duplicate to retain). Compare both on the same untouched validation split, report conflicting-label duplicate groups separately, never deduplicate or modify validation/test data, select models/thresholds on validation only, and evaluate the selected model once on the untouched test set.
+- **Row identity contract (`original_row_id`):** `split_chronologically` preserves the original 0-based CSV row ID as `pandas.DataFrame.index`. The ML pipeline must carry it forward as metadata named `original_row_id`, exclude `original_row_id` (and `Class`) from all model features, and preserve it through predictions and evaluation outputs.
+- **SQLite demo database rule (Day 5 — FastAPI and SQLite):** Seed **only** the untouched chronological **test split** (`42,721` rows on the verified `284,807`-row ULB dataset under Alt A; exact count depends on split boundaries). Never insert train or validation rows into the demo investigation DB. Keep `Class` strictly as ground-truth evaluation metadata—never as a model input.
 - **Explainability:** Reason codes must derive strictly from observed features, train-set distributions, and model outputs.
 
 ## Architecture & Tech Stack
