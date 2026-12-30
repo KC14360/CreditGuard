@@ -4,13 +4,16 @@ Independent ML-powered transaction risk intelligence proof of concept (8-day POC
 
 CreditGuard is **not** an official product of Beast Insights, has no affiliation with or access to Beast systems or data, and does **not** process, approve, decline, or block real payments. All outputs are human-review investigation recommendations.
 
-## Current Status (Day 2 Complete)
+## Current Status (Day 3 Complete)
 
-Day 1 established the repository foundation, project rules, dependency trim, ULB dataset loader/validator/chronological splitter, FastAPI backend skeleton with health endpoint, React + TypeScript + Vite frontend skeleton, and initial unit tests.
-
-Day 2 completes dataset ingestion, strict schema/data-quality validation, exploratory data analysis (`scripts/run_day2_eda.py`), and verified chronological 70/15/15 splitting against the local public ULB dataset (`data/raw/creditcard.csv`, `284,807` rows, `492` fraud records, `0.1727%` prevalence). See [`docs/data_dictionary.md`](docs/data_dictionary.md), [`docs/data_quality_report.md`](docs/data_quality_report.md), [`docs/dataset_manifest.md`](docs/dataset_manifest.md), and [`docs/handoffs/day-2-report.md`](docs/handoffs/day-2-report.md).
-
-**No fraud model has been trained yet.** Agreed schedule ([`docs/06_8_day_poc_plan.md`](docs/06_8_day_poc_plan.md)): Day 2 dataset validation & EDA (done) → Day 3 Logistic Regression & Random Forest → Day 4 Isolation Forest & combined risk engine → Day 5 FastAPI & SQLite → Day 6 Frontend integration → Day 7 QA & security → Day 8 Release & demo.
+- **Day 1 — Complete:** Repository foundation, project rules, dependency trim, ULB loader/validator/chronological splitter, FastAPI health backend skeleton, React + TypeScript + Vite frontend skeleton, and initial unit tests.
+- **Day 2 — Complete:** Dataset ingestion, strict schema/data-quality validation, exploratory data analysis (`scripts/run_day2_eda.py`), cross-partition duplicate audit, and verified Alt A chronological 70/15/15 split (`data/raw/creditcard.csv`, `284,807` rows, `492` fraud, `0.1727%` prevalence; `199,364` train / `42,722` validation / `42,721` test). See [`docs/data_dictionary.md`](docs/data_dictionary.md), [`docs/data_quality_report.md`](docs/data_quality_report.md), [`docs/dataset_manifest.md`](docs/dataset_manifest.md), [`docs/handoffs/day-2-report.md`](docs/handoffs/day-2-report.md), and [`docs/handoffs/day-2-review-corrections.md`](docs/handoffs/day-2-review-corrections.md).
+- **Day 3 — Complete:** Supervised fraud classification (`scripts/train_pipeline.py`) comparing **Logistic Regression** (`StandardScaler` + `class_weight="balanced"`) and **Random Forest** (`class_weight="balanced_subsample"`) across **original vs deduplicated** training splits (feature columns only, zero `Class` peeking) with **validation-only** model and threshold selection.
+  - **Selected model:** Random Forest (`original` training split, `199,364` rows), validation-selected threshold **`0.30`**.
+  - **Final untouched test metrics (`42,721` rows, `52` fraud, single evaluation):** Test AP **`0.778132`**, Test F1 **`0.795918`** (ROC-AUC `0.936066`, Precision `0.847826`, Recall `0.750000`, `46` predicted positives, `FP=7`, `FN=13`).
+  - **Terminology note:** Outputs are **uncalibrated model scores, not fraud probabilities**, and are human-review triage recommendations only.
+  - See [`docs/model_evaluation.md`](docs/model_evaluation.md), [`docs/handoffs/day-3-report.md`](docs/handoffs/day-3-report.md), and [`docs/handoffs/day-3-final-review.md`](docs/handoffs/day-3-final-review.md).
+- **Day 4–8 — Upcoming:** Day 4 Isolation Forest & combined risk engine → Day 5 FastAPI & SQLite → Day 6 Frontend integration → Day 7 QA & security → Day 8 Release & demo ([`docs/06_8_day_poc_plan.md`](docs/06_8_day_poc_plan.md)).
 
 ## Prerequisites
 
@@ -50,6 +53,22 @@ data/raw/creditcard.csv
 See [`DATA_NOTICE.md`](DATA_NOTICE.md) and [`docs/dataset_manifest.md`](docs/dataset_manifest.md) for provenance, schema details, and separate dataset licensing. Raw datasets are **not** covered by CreditGuard's MIT code license and are Git-ignored.
 
 ## Running Locally
+
+### Run Day 2 EDA & Split Verification
+
+```bash
+.venv/bin/python scripts/run_day2_eda.py
+```
+
+Writes local Git-ignored JSON reports under `reports/` (`data_validation.json`, `eda_summary.json`, `split_summary.json`).
+
+### Run Day 3 Supervised Training Pipeline
+
+```bash
+.venv/bin/python scripts/train_pipeline.py
+```
+
+Trains Logistic Regression and Random Forest on original and deduplicated training splits, selects the winning model and threshold on validation only, evaluates once on the untouched test split, saves the versioned `joblib` artifact and manifest under Git-ignored `models/`, and writes JSON reports under Git-ignored `reports/` (`day3_model_comparison.json`, `day3_evaluation_summary.json`, `day3_duplicate_experiment.json`).
 
 ### Start the backend API
 
@@ -93,9 +112,14 @@ npm --prefix frontend run build
 - `LICENSE`: MIT License for **original CreditGuard code only**.
 - `DATA_NOTICE.md`: Separate attribution and licensing notice for the ULB dataset.
 - `docs/`: Product requirements, architecture, data contract, ADRs (`ADR-001`–`ADR-006`), [`docs/dataset_manifest.md`](docs/dataset_manifest.md), and [`docs/06_8_day_poc_plan.md`](docs/06_8_day_poc_plan.md).
+- `scripts/`:
+  - `check_environment.py`: Python / dependency environment check.
+  - `run_day2_eda.py`: Day 2 validation, EDA, and chronological split summary runner.
+  - `train_pipeline.py`: Day 3 supervised fraud classification training and evaluation runner.
 - `src/creditguard/`:
   - `config.py`: Typed `pydantic-settings` environment configuration.
-  - `data/`: ULB CSV loader, schema/quality validator, and leakage-safe chronological splitter (`70/15/15`).
+  - `data/`: ULB CSV loader, schema/quality validator, EDA, duplicate audit, and leakage-safe chronological splitter (`70/15/15`, Alt A).
+  - `ml/`: Day 3 feature/metadata separation, training-only deduplication, Logistic Regression & Random Forest pipelines, validation threshold tuning, calibration diagnostics, and versioned `joblib` artifact persistence/inference validation.
   - `api/`: FastAPI app factory, safe error handling, request-ID logging, and `/api/v1/health`.
 - `frontend/`: React + TypeScript + Vite + Tailwind CSS + Recharts skeleton (with ESLint and Vitest).
 - `tests/`: Automated Python tests (data validation fixtures are explicitly synthetic unit-test inputs only).
