@@ -154,4 +154,81 @@ This confirms the selected model's test performance is not inflated by repeated 
 2. **Logistic Regression threshold ceiling:** Threshold optimization ran on validation data only over a fixed `27`-point grid ending at `0.995`. Logistic Regression selected `0.995` (the upper grid boundary), so it is the best threshold among the evaluated grid values rather than necessarily the global optimum. The selected Random Forest model and threshold (`0.30`) and final test metrics remain unchanged; no test-set tuning was performed. A finer upper-tail grid (e.g., `0.995`–`0.9999`) or explicit calibration split would better characterize LR's peak F1 in future work.
 3. **Uncalibrated scores:** Raw outputs must **never** be presented as true fraud probabilities.
 4. **Static single-dataset benchmark:** ULB covers 2 elapsed days (September 2013) with anonymized PCA features; results cannot be extrapolated to live production payment traffic, different card schemes, or real-world chargeback outcomes.
-5. **No anomaly detector or triage blending yet:** `IsolationForest`, composite triage scoring, and explainability reason codes are scheduled for **Day 4**.
+5. **Day 4 status:** `IsolationForest`, composite triage scoring, and explainability reason codes were implemented on Day 4 — see Section 8 below.
+
+---
+
+## 8. Day 4 — Isolation Forest & Combined Transaction-Risk Engine
+
+> **Terminology & POC Assumption Notice:** Neither the uncalibrated Random Forest score nor the Isolation Forest anomaly index is a calibrated fraud probability. The combined `risk_score` (`0–100`) is a **triage index**, not a fraud probability. The `0.70 / 0.30` weighting is an initial **POC assumption** and was not tuned on test labels. All outputs are human-review investigation recommendations only.
+
+### 8.1 Preserved Day 3 Baseline & Isolation Forest Configuration
+
+- **Preserved Day 3 artifact (untouched byte-for-byte):** `supervised_v1.0.0_random_forest_original.joblib` (SHA-256 `1c6f59c1dbcf7ea2da8f609d537d23e47aca4fc8cf27f66b8f6160b825f3e9cc`, frozen validation threshold `0.30`).
+- **Day 4 model version:** `day4-isolation-forest-1.0.0` / `day4-risk-engine-1.0.0`.
+- **Training population:** Legitimate training transactions **only** (`Class == 0`): **`198,980`** rows (`384` fraud rows strictly excluded from training, normalizer fitting, and feature reference stats).
+- **Pipeline:** `Pipeline([("isolation_forest", IsolationForest(n_estimators=200, max_samples=256, contamination="auto", random_state=42, n_jobs=-1))])` (no scaler required for axis-aligned tree splits).
+- **Raw anomaly score:** `-IsolationForest.score_samples(X)` (higher = more anomalous; independent of `contamination` / `offset_`).
+- **Fit duration / warnings:** `0.3251` s / `0` warnings.
+- **Canonical features:** Same 30 ordered ULB features (`Time`, `V1`–`V28`, `Amount`); `Class` and `original_row_id` strictly excluded.
+
+### 8.2 Normalization Methodology & Reference Distributions (0–100 Scale)
+
+| Signal | Method | Reference Population | Formula |
+|---|---|---|---|
+| `supervised_score` | Linear rescaling | None (direct rescaling of Day 3 `[0, 1]` uncalibrated score) | `clip(raw_rf_score * 100.0, 0.0, 100.0)` |
+| `anomaly_score` | Percentile min-max scaling (`p1`–`p99`), clipped | `train_legitimate_only` (`198,980` rows; zero validation/test data) | `clip(100.0 * (raw - 0.353593) / (0.572411 - 0.353593), 0.0, 100.0)` |
+
+Reference distributions on `train_legitimate_only` (`198,980` rows):
+- **Raw anomaly score (`-score_samples`):** `min=0.347598`, `p01=0.353593`, `p05=0.358986`, `p25=0.377247`, `p50=0.398769`, `p75=0.424877`, `p95=0.488110`, `p99=0.572411`, `p99.5=0.601918`, `p99.9=0.657603`, `max=0.749131`, `mean=0.407411`, `std=0.043353`.
+- **Rescaled supervised score (`0–100`):** `min=0.0`, `p50=0.0`, `p75=0.0`, `p95=0.495454`, `p99=1.471780`, `p99.5=1.990229`, `p99.9=5.922438`, `max=89.416908`, `mean=0.073392`, `std=0.840988`.
+
+### 8.3 Combined Triage Score, Risk Bands & Recommendations
+
+- **Formula (POC assumption):** `risk_score = 0.70 * supervised_score + 0.30 * anomaly_score`
+- **Configurable POC risk bands:**
+  - **Low (`[0, 30.0)`):** No immediate escalation; retain in standard monitoring queue (human-review recommendation only).
+  - **Medium (`[30.0, 60.0)`):** Queue for secondary human analyst review; inspect observed features and signal drivers before taking any operational decision.
+  - **High (`[60.0, 100]`):** Prioritize for prompt human analyst investigation; do not auto-block or auto-decline payments.
+- **Note on `config.py`:** Existing Day 1 settings in `src/creditguard/config.py` carry legacy 3-model default weights (`0.50 / 0.30 / 0.20`); Day 4 intentionally leaves `config.py` untouched because Day 4 uses only the preserved Day 3 RF + Day 4 Isolation Forest (`0.70 / 0.30`) and does not modify API/config wiring.
+
+### 8.4 Explainable Reason Codes (Zero Fabricated PCA Semantics)
+
+Every reason code derives strictly from observed features, `train_legitimate_only` reference distributions, and model outputs — no real-world meanings are assigned to `V1`–`V28`:
+- **Model signals:** `SUPERVISED_HIGH_SCORE` (`>= 60`), `SUPERVISED_ABOVE_THRESHOLD` (`raw_rf >= 0.30`), `SUPERVISED_ELEVATED_SCORE` (`>= 15`), `ANOMALY_HIGH_SCORE` (`>= 85`), `ANOMALY_ELEVATED_SCORE` (`65–84.9`).
+- **Signal alignment:** `SIGNAL_DISAGREEMENT_ANOMALY_ONLY` (`anomaly >= 80` and `raw_rf < 0.30`), `SIGNAL_DISAGREEMENT_SUPERVISED_ONLY` (`raw_rf >= 0.30` and `anomaly < 50`).
+- **Feature distributions:** `AMOUNT_HIGH_TAIL` (`Amount > train_legit p99`, no currency assumed), `AMOUNT_ZERO` (`Amount == 0.0`), `PCA_OUTLIER_COMPONENTS` (top 3 `V*` components with `|z| >= 4.0` vs `train_legitimate_only`).
+- **Baseline:** `BASELINE_NO_ELEVATED_SIGNALS`.
+- Chronological time drift is tracked separately as boolean metadata `outside_train_time_range` (true for all val/test rows because `min(val.Time) > max(train.Time)`).
+
+### 8.5 Isolation Forest Standalone Results (Validation & Read-Only Test)
+
+| Split | Rows (Fraud) | Legit Median (Mean) | Fraud Median (Mean) | Clipped AP / ROC-AUC (`0–100`) | Raw Unclipped AP / ROC-AUC (`-score_samples`) |
+|---|---:|---:|---:|---:|---:|
+| Train all *(reference)* | `199,364` (`384`) | `20.65` (`24.42`) | `100.00` (`84.96`) | `0.075221` / `0.947569` | — |
+| **Validation** | **`42,722` (`56`)** | **`26.15` (`30.64`)** | **`90.82` (`84.26`)** | **`0.026674` / `0.943578`** | **`0.024097` / `0.942922`** |
+| **Test (read-only)** | **`42,721` (`52`)** | **`24.53` (`28.61`)** | **`92.84` (`79.47`)** | **`0.029523` / `0.935052`** | **`0.027764` / `0.934795`** |
+
+*(Supplementary raw unclipped metrics are included because `p1`/`p99` clipping ties top-tail rows at `100.0`, slightly raising clipped AP/ROC-AUC relative to raw `-score_samples(X)`.)*
+
+### 8.6 Combined Risk Engine Results (Separated Validation vs Read-Only Test)
+
+| Metric | Validation (`42,722`, `56` fraud) | Test — Read-Only (`42,721`, `52` fraud) |
+|---|---:|---:|
+| Preserved Day 3 RF AP / ROC-AUC | `0.871906` / `0.978501` | `0.778132` / `0.936066` |
+| Isolation Forest AP / ROC-AUC | `0.026674` / `0.943578` | `0.029523` / `0.935052` |
+| **Combined `risk_score` AP / ROC-AUC** | **`0.838048` / `0.963909`** | **`0.761422` / `0.952601`** |
+| Spearman ρ (RF vs ISO) | `0.287390` | `0.270933` |
+| `Low` (`< 30.0`) rows / fraud (% total fraud) | `42,042` (`98.41%`) / `9` (`16.07%`) | `42,277` (`98.96%`) / `11` (`21.15%`) |
+| `Medium` (`30.0–59.9999`) rows / fraud (% total fraud) | `640` (`1.50%`) / `7` (`12.50%`) | `409` (`0.96%`) / `6` (`11.54%`) |
+| `High` (`>= 60.0`) rows / fraud (% total fraud) | `40` (`0.09%`) / `40` (`71.43%`, `0` FP) | `35` (`0.08%`) / `35` (`67.31%`, `0` FP) |
+| Escalation `Medium+High` (`>= 30.0`) P / R / F1 / FP / FN | `0.069118` / `0.839286` / `0.127717` / `633` / `9` | `0.092342` / `0.788462` / `0.165323` / `403` / `11` |
+| Escalation `High` only (`>= 60.0`) P / R / F1 / FP / FN | `1.000000` / `0.714286` / `0.833333` / `0` / `16` | `1.000000` / `0.673077` / `0.804598` / `0` / `17` |
+
+### 8.7 Key Observations & Limitations
+
+1. **Boundary clipping interaction at `risk_score = 30.0`:** Because `anomaly_score` clips the top 1% of legitimate training rows to `100.0`, any row with `supervised_score = 0.0` and `anomaly_score = 100.0` receives `0.30 * 100.0 = 30.0` exactly — landing on the inclusive lower bound of the `Medium` band. Both validation and test `p99` equal exactly `30.0`, explaining the higher `Medium` false-positive volume (`633` val / `403` test) while capturing additional frauds (`+3` val / `+2` test over RF-only at `0.30`).
+2. **AP vs ROC-AUC trade-off:** Blending `0.30` of a low-AP unsupervised anomaly detector reduces combined AP relative to RF-only (`val: 0.871906 → 0.838048`; `test: 0.778132 → 0.761422`), while improving test ROC-AUC (`0.936066 → 0.952601`, `+0.016535`) and surfacing `SIGNAL_DISAGREEMENT_ANOMALY_ONLY` cases (`1,368` val / `974` test). The `0.70 / 0.30` weights are strictly an initial POC assumption; tuning weights on validation is future work.
+3. **Chronological `Time` distribution shift (verified empirically, read-only):** `335 / 9,287` (`3.61%`, uniform expected `3.33%`) internal `IsolationForest` splits branch on `Time`. Because `100%` of validation and test rows satisfy `Time > max(train.Time)` (`outside_train_time_range = True`), every such split routes them to the rightmost leaf (creating a **step shift** across the `train → val` boundary, while within-split Spearman correlation with `Time` remains near zero: `-0.0228` val legit, `-0.0197` test legit). Replacing `Time` with `train_median_Time` on the saved model lowers legit median anomaly score from `26.15 → 21.78` on validation (`mean Δ = +4.35`, `98.73%` shifted up, `+88` extra rows clipped at `100.0`: `597` vs `509`) and `24.53 → 20.07` on test (`mean Δ = +4.38`, `99.21%` shifted up, `+55` extra rows clipped at `100.0`: `377` vs `322`). In a read-only in-memory probe trained without `Time` (`V1`–`V28` + `Amount`, not saved), legit medians stayed tightly aligned (`18.24` train / `20.70` val / `18.93` test) with higher standalone AP (val `0.033263`, test `0.040840`) and slightly lower ROC-AUC (val `0.943224`, test `0.931220`).
+4. **Exact boundary crowding at `risk_score = 30.0`:** On validation, all `275` rows at exactly `30.0` are `supervised=0.0, anomaly=100.0` (`FP=275, TP=0`, `43.4%` of `Medium` FPs). On test, all `196` rows at exactly `30.0` are `supervised=0.0, anomaly=100.0` (`FP=195, TP=1`, `48.4%` of `Medium` FPs).
+5. **Non-probability outputs:** `supervised_score`, `anomaly_score`, and `risk_score` are strictly triage indices (`is_calibrated_probability = false`).

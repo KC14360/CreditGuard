@@ -4,7 +4,7 @@ Independent ML-powered transaction risk intelligence proof of concept (8-day POC
 
 CreditGuard is **not** an official product of Beast Insights, has no affiliation with or access to Beast systems or data, and does **not** process, approve, decline, or block real payments. All outputs are human-review investigation recommendations.
 
-## Current Status (Day 3 Complete)
+## Current Status (Day 4 Complete)
 
 - **Day 1 — Complete:** Repository foundation, project rules, dependency trim, ULB loader/validator/chronological splitter, FastAPI health backend skeleton, React + TypeScript + Vite frontend skeleton, and initial unit tests.
 - **Day 2 — Complete:** Dataset ingestion, strict schema/data-quality validation, exploratory data analysis (`scripts/run_day2_eda.py`), cross-partition duplicate audit, and verified Alt A chronological 70/15/15 split (`data/raw/creditcard.csv`, `284,807` rows, `492` fraud, `0.1727%` prevalence; `199,364` train / `42,722` validation / `42,721` test). See [`docs/data_dictionary.md`](docs/data_dictionary.md), [`docs/data_quality_report.md`](docs/data_quality_report.md), [`docs/dataset_manifest.md`](docs/dataset_manifest.md), [`docs/handoffs/day-2-report.md`](docs/handoffs/day-2-report.md), and [`docs/handoffs/day-2-review-corrections.md`](docs/handoffs/day-2-review-corrections.md).
@@ -13,7 +13,12 @@ CreditGuard is **not** an official product of Beast Insights, has no affiliation
   - **Final untouched test metrics (`42,721` rows, `52` fraud, single evaluation):** Test AP **`0.778132`**, Test F1 **`0.795918`** (ROC-AUC `0.936066`, Precision `0.847826`, Recall `0.750000`, `46` predicted positives, `FP=7`, `FN=13`).
   - **Terminology note:** Outputs are **uncalibrated model scores, not fraud probabilities**, and are human-review triage recommendations only.
   - See [`docs/model_evaluation.md`](docs/model_evaluation.md), [`docs/handoffs/day-3-report.md`](docs/handoffs/day-3-report.md), and [`docs/handoffs/day-3-final-review.md`](docs/handoffs/day-3-final-review.md).
-- **Day 4–8 — Upcoming:** Day 4 Isolation Forest & combined risk engine → Day 5 FastAPI & SQLite → Day 6 Frontend integration → Day 7 QA & security → Day 8 Release & demo ([`docs/06_8_day_poc_plan.md`](docs/06_8_day_poc_plan.md)).
+- **Day 4 — Complete:** Legitimate-only `IsolationForest` anomaly detector (`198,980` legitimate training rows; `384` fraud rows excluded) and combined transaction-risk engine (`scripts/run_day4_risk_engine.py`), preserving the Day 3 RF artifact byte-for-byte.
+  - **Normalization & POC formula:** Linear rescaling of Day 3 RF `[0, 1] -> [0, 100]` and percentile min-max scaling (`p1`–`p99` of legitimate training scores, clipped) for `-score_samples(X)`. Combined triage score: `risk_score = 0.70 * supervised_score + 0.30 * anomaly_score` (POC assumption; **not** a calibrated fraud probability).
+  - **Bands (`Low < 30`, `Medium 30–59.9999`, `High >= 60`) & explainability:** Feature-grounded reason codes with zero fabricated real-world PCA semantics and human-review-only recommendations.
+  - **Key measured metrics:** Validation combined AP **`0.838048`** / ROC-AUC **`0.963909`** (ISO AP `0.026674`; `Low=42,042 / Medium=640 / High=40`, `High` `40/40` fraud). Read-only test combined AP **`0.761422`** / ROC-AUC **`0.952601`** (ISO AP `0.029523`; `Low=42,277 / Medium=409 / High=35`, `High` `35/35` fraud).
+  - See [`docs/model_evaluation.md`](docs/model_evaluation.md) (Section 8) and [`docs/handoffs/day-4-report.md`](docs/handoffs/day-4-report.md).
+- **Day 5–8 — Upcoming:** Day 5 FastAPI & SQLite → Day 6 Frontend integration → Day 7 QA & security → Day 8 Release & demo ([`docs/06_8_day_poc_plan.md`](docs/06_8_day_poc_plan.md)).
 
 ## Prerequisites
 
@@ -70,6 +75,14 @@ Writes local Git-ignored JSON reports under `reports/` (`data_validation.json`, 
 
 Trains Logistic Regression and Random Forest on original and deduplicated training splits, selects the winning model and threshold on validation only, evaluates once on the untouched test split, saves the versioned `joblib` artifact and manifest under Git-ignored `models/`, and writes JSON reports under Git-ignored `reports/` (`day3_model_comparison.json`, `day3_evaluation_summary.json`, `day3_duplicate_experiment.json`).
 
+### Run Day 4 Isolation Forest & Combined Risk Engine
+
+```bash
+.venv/bin/python scripts/run_day4_risk_engine.py
+```
+
+Loads the preserved Day 3 RF artifact read-only, fits `IsolationForest` strictly on legitimate training rows (`198,980`), normalizes both signals to `0–100`, computes the `0.70 / 0.30` triage score, assigns `Low`/`Medium`/`High` bands with human-review recommendations and feature-grounded reason codes, saves the versioned artifact/manifest under Git-ignored `models/`, and writes `reports/day4_anomaly_summary.json` and `reports/day4_risk_engine_summary.json`.
+
 ### Start the backend API
 
 ```bash
@@ -116,10 +129,11 @@ npm --prefix frontend run build
   - `check_environment.py`: Python / dependency environment check.
   - `run_day2_eda.py`: Day 2 validation, EDA, and chronological split summary runner.
   - `train_pipeline.py`: Day 3 supervised fraud classification training and evaluation runner.
+  - `run_day4_risk_engine.py`: Day 4 legitimate-only Isolation Forest and combined risk-engine runner.
 - `src/creditguard/`:
   - `config.py`: Typed `pydantic-settings` environment configuration.
   - `data/`: ULB CSV loader, schema/quality validator, EDA, duplicate audit, and leakage-safe chronological splitter (`70/15/15`, Alt A).
-  - `ml/`: Day 3 feature/metadata separation, training-only deduplication, Logistic Regression & Random Forest pipelines, validation threshold tuning, calibration diagnostics, and versioned `joblib` artifact persistence/inference validation.
+  - `ml/`: Day 3 supervised pipelines/artifacts/evaluation plus Day 4 legitimate-only `IsolationForest` (`anomaly.py`), combined triage scoring/bands/reason codes (`risk_engine.py`), risk artifact persistence (`risk_artifacts.py`), and orchestration (`day4_pipeline.py`).
   - `api/`: FastAPI app factory, safe error handling, request-ID logging, and `/api/v1/health`.
 - `frontend/`: React + TypeScript + Vite + Tailwind CSS + Recharts skeleton (with ESLint and Vitest).
 - `tests/`: Automated Python tests (data validation fixtures are explicitly synthetic unit-test inputs only).
