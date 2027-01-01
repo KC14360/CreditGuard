@@ -4,7 +4,7 @@ Independent ML-powered transaction risk intelligence proof of concept (8-day POC
 
 CreditGuard is **not** an official product of Beast Insights, has no affiliation with or access to Beast systems or data, and does **not** process, approve, decline, or block real payments. All outputs are human-review investigation recommendations.
 
-## Current Status (Day 4 Complete)
+## Current Status (Day 5 Complete)
 
 - **Day 1 — Complete:** Repository foundation, project rules, dependency trim, ULB loader/validator/chronological splitter, FastAPI health backend skeleton, React + TypeScript + Vite frontend skeleton, and initial unit tests.
 - **Day 2 — Complete:** Dataset ingestion, strict schema/data-quality validation, exploratory data analysis (`scripts/run_day2_eda.py`), cross-partition duplicate audit, and verified Alt A chronological 70/15/15 split (`data/raw/creditcard.csv`, `284,807` rows, `492` fraud, `0.1727%` prevalence; `199,364` train / `42,722` validation / `42,721` test). See [`docs/data_dictionary.md`](docs/data_dictionary.md), [`docs/data_quality_report.md`](docs/data_quality_report.md), [`docs/dataset_manifest.md`](docs/dataset_manifest.md), [`docs/handoffs/day-2-report.md`](docs/handoffs/day-2-report.md), and [`docs/handoffs/day-2-review-corrections.md`](docs/handoffs/day-2-review-corrections.md).
@@ -18,7 +18,12 @@ CreditGuard is **not** an official product of Beast Insights, has no affiliation
   - **Bands (`Low < 30`, `Medium 30–59.9999`, `High >= 60`) & explainability:** Feature-grounded reason codes with zero fabricated real-world PCA semantics and human-review-only recommendations.
   - **Key measured metrics:** Validation combined AP **`0.838048`** / ROC-AUC **`0.963909`** (ISO AP `0.026674`; `Low=42,042 / Medium=640 / High=40`, `High` `40/40` fraud). Read-only test combined AP **`0.761422`** / ROC-AUC **`0.952601`** (ISO AP `0.029523`; `Low=42,277 / Medium=409 / High=35`, `High` `35/35` fraud).
   - See [`docs/model_evaluation.md`](docs/model_evaluation.md) (Section 8) and [`docs/handoffs/day-4-report.md`](docs/handoffs/day-4-report.md).
-- **Day 5–8 — Upcoming:** Day 5 FastAPI & SQLite → Day 6 Frontend integration → Day 7 QA & security → Day 8 Release & demo ([`docs/06_8_day_poc_plan.md`](docs/06_8_day_poc_plan.md)).
+- **Day 5 — Complete:** FastAPI + SQLite (WAL mode, parameterized SQL only) integration reusing preserved Day 3 RF and Day 4 Isolation Forest artifacts loaded once during app startup.
+  - **Config reconciled:** Legacy 3-model weights (`0.50 / 0.30 / 0.20`) replaced with Day 4's two-signal weights (`weight_rf=0.70`, `weight_iso=0.30`; `weight_lr` removed — LR is not added to the combined score) plus configurable `medium_risk_threshold=30.0` and `high_risk_threshold=60.0`.
+  - **Live API endpoints (`/api/v1`):** `GET /health`, `GET /model/info`, `POST /transactions/score`, `POST /transactions/score/batch`, `GET /transactions` (paginated + `risk_band` filter), `GET /transactions/{transaction_id}`, and `GET /dashboard/summary`.
+  - **Validation & safety:** Strict 30-feature Pydantic v2 schema (`extra="forbid"`, rejects missing/extra/prohibited/bool/string/`None`/`NaN`/`Infinity`/negative `Time` or `Amount`), atomic batch SQLite rollback, `X-Request-ID` tracing, and sanitized `422`/`404`/`500`/`503` error payloads.
+  - See [`docs/handoffs/day-5-report.md`](docs/handoffs/day-5-report.md).
+- **Day 6–8 — Upcoming:** Day 6 Frontend integration → Day 7 QA & security → Day 8 Release & demo ([`docs/06_8_day_poc_plan.md`](docs/06_8_day_poc_plan.md)).
 
 ## Prerequisites
 
@@ -91,6 +96,10 @@ uvicorn creditguard.api.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
 - Health check: `http://127.0.0.1:8000/api/v1/health`
+- Model metadata: `http://127.0.0.1:8000/api/v1/model/info`
+- Single / batch scoring: `POST /api/v1/transactions/score`, `POST /api/v1/transactions/score/batch`
+- Persisted transactions: `GET /api/v1/transactions`, `GET /api/v1/transactions/{transaction_id}`
+- Dashboard summary: `GET /api/v1/dashboard/summary`
 - Interactive OpenAPI docs: `http://127.0.0.1:8000/docs`
 
 ### Start the frontend dashboard
@@ -131,10 +140,11 @@ npm --prefix frontend run build
   - `train_pipeline.py`: Day 3 supervised fraud classification training and evaluation runner.
   - `run_day4_risk_engine.py`: Day 4 legitimate-only Isolation Forest and combined risk-engine runner.
 - `src/creditguard/`:
-  - `config.py`: Typed `pydantic-settings` environment configuration.
+  - `config.py`: Typed `pydantic-settings` environment configuration (reconciled `0.70` RF / `0.30` Isolation Forest weights, risk-band thresholds, artifact filenames, split ratios).
+  - `db/`: SQLite WAL connection management and idempotent schema (`database.py`) plus parameterized atomic repository (`repository.py`) for `transactions` and `risk_assessments`.
   - `data/`: ULB CSV loader, schema/quality validator, EDA, duplicate audit, and leakage-safe chronological splitter (`70/15/15`, Alt A).
   - `ml/`: Day 3 supervised pipelines/artifacts/evaluation plus Day 4 legitimate-only `IsolationForest` (`anomaly.py`), combined triage scoring/bands/reason codes (`risk_engine.py`), risk artifact persistence (`risk_artifacts.py`), and orchestration (`day4_pipeline.py`).
-  - `api/`: FastAPI app factory, safe error handling, request-ID logging, and `/api/v1/health`.
+  - `api/`: FastAPI app factory with lifespan startup loading (`main.py`), Day 3/4 artifact service (`services.py`), strict 30-feature Pydantic v2 schemas (`schemas.py`), and routes (`health.py`, `model.py`, `transactions.py`, `dashboard.py`).
 - `frontend/`: React + TypeScript + Vite + Tailwind CSS + Recharts skeleton (with ESLint and Vitest).
 - `tests/`: Automated Python tests (data validation fixtures are explicitly synthetic unit-test inputs only).
 - `data/`, `models/`, `reports/`: Git-ignored local workspaces for datasets, model artifacts, and generated reports.
